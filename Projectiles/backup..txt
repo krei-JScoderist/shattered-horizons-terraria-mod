@@ -1,0 +1,302 @@
+using Microsoft.Xna.Framework;
+using Microsoft.Xna.Framework.Graphics;
+using System;
+using System.IO;
+using Terraria;
+using Terraria.Audio;
+using Terraria.Enums;
+using Terraria.GameContent;
+using Terraria.GameContent.Shaders;
+using Terraria.Graphics.Effects;
+using Terraria.ID;
+using Terraria.ModLoader;
+
+namespace ShatteredHorizons.Content.Projectiles
+{
+    public class NebulaTomeMote : ModProjectile
+	{
+        public override string Texture => "Terraria/Images/Projectile_575" ;
+		public override void SetStaticDefaults()
+        {
+            // Total count animation frames
+            Main.projFrames[Projectile.type] = 4;
+        }
+
+		public override void SetDefaults()
+		{
+			Projectile.width = 14;
+			Projectile.height = 14;
+			Projectile.friendly = true;
+			Projectile.penetrate = -1;
+			Projectile.timeLeft = 2;
+			Projectile.DamageType = DamageClass.Magic;
+			Projectile.tileCollide = false;
+		}
+        
+        private const float Distance = 80f;
+        private const float RotationSpeed = 0.05f;
+        private const float TargetRange = 1600f;
+        private int shootCooldown = 0; // internal timer
+        public override void AI()
+        {
+            // Loop through the animation frames,
+            if (++Projectile.frameCounter >= 5)
+            {
+                Projectile.frameCounter = 0;
+                Projectile.frame = ++Projectile.frame % Main.projFrames[Projectile.type];
+            }
+
+            Player player = Main.player[Projectile.owner];
+
+            // Example: require the player to have at least 1 mana
+            if (player.statMana <= 0 || !player.active || player.dead)
+            {
+                Projectile.Kill();
+                return;
+            }
+
+            // Optional: continuously drain mana over time
+            if (Projectile.timeLeft % 30 == 0) // every 30 ticks (0.5s)
+            {
+                if (player.statMana > 0)
+                {
+                    player.statMana--;
+                    // sync mana for multiplayer
+                    if (Main.netMode == NetmodeID.MultiplayerClient)
+                        NetMessage.SendData(MessageID.PlayerMana, -1, -1, null, player.whoAmI);
+                }
+                else
+                {
+                    Projectile.Kill();
+                }
+            }
+        
+            // Keep projectile alive only while channeling
+            // Orbit around player
+            if (!player.channel || player.dead)
+            {
+                Projectile.Kill();
+                Explode();
+                return;
+            }
+
+            Projectile.timeLeft = 2;
+
+            int index = (int)Projectile.ai[0];
+            int total = (int)(Projectile.ai[1] > 0 ? Projectile.ai[1] : 1);
+
+            float angleOffset = MathHelper.TwoPi / total * index;
+            float angle = Main.GameUpdateCount * RotationSpeed + angleOffset;
+
+            Vector2 offset = new Vector2(Distance, 0f).RotatedBy(angle);
+            Projectile.Center = player.Center + offset;
+
+            Projectile.rotation = offset.ToRotation();
+
+            // Shooting AI
+            if (shootCooldown > 0)
+                shootCooldown--;
+
+            if (shootCooldown <= 0)
+            {
+                NPC target = FindTarget(TargetRange);
+                if (target != null)
+                {
+                    Vector2 direction = (target.Center - Projectile.Center).SafeNormalize(Vector2.UnitX);
+                    float boltSpeed = 18f;
+
+                    Projectile.NewProjectile(
+                        Projectile.GetSource_FromAI(),
+                        Projectile.Center,
+                        direction * boltSpeed,
+                        ModContent.ProjectileType<NebulaTomeBolt>(),
+                        Projectile.damage,
+                        Projectile.knockBack,
+                        Projectile.owner
+                    );
+                    SoundEngine.PlaySound(SoundID.Item8);
+                    shootCooldown = 30;
+                }
+            }
+        }
+
+        private NPC FindTarget(float maxRange)
+        {
+            NPC target = null;
+            float closest = maxRange;
+
+            for (int i = 0; i < Main.maxNPCs; i++)
+            {
+                NPC npc = Main.npc[i];
+                if (npc.CanBeChasedBy(this))
+                {
+                    float dist = Vector2.Distance(npc.Center, Projectile.Center);
+                    if (dist < closest)
+                    {
+                        closest = dist;
+                        target = npc;
+                    }
+                }
+            }
+
+            return target;
+        }
+
+		private void Explode()
+        {
+            // Explosion damage
+            Projectile.NewProjectile(
+                Projectile.GetSource_FromThis(),
+                Projectile.Center,
+                Vector2.Zero,
+                ModContent.ProjectileType<NebulaTomeBlast>(),
+                Projectile.damage,
+                Projectile.knockBack,
+                Projectile.owner
+            );
+
+            // Dust effect
+            for (int i = 0; i < 20; i++)
+            {
+                Dust.NewDust(Projectile.position, Projectile.width, Projectile.height, DustID.Gastropod);
+            }
+
+            Projectile.Kill();
+        }
+	}
+    
+    public class NebulaTomeBolt : ModProjectile
+	{
+        public override string Texture => "Terraria/Images/Projectile_573" ;
+        public override void SetStaticDefaults()
+        {
+            ProjectileID.Sets.TrailCacheLength[Projectile.type] = 5; // how many old positions to store
+            ProjectileID.Sets.TrailingMode[Projectile.type] = 0; // 0 = default, 1 = custom trailing
+        }
+
+		public override void SetDefaults()
+        {
+            Projectile.width = 12;
+            Projectile.height = 12;
+            Projectile.friendly = true;
+            Projectile.penetrate = 1;
+            Projectile.timeLeft = 300;
+            Projectile.tileCollide = false;
+            Projectile.ignoreWater = true;
+
+            Projectile.aiStyle = 0;
+            Projectile.DamageType = DamageClass.Magic; // or Summon/Melee etc.
+
+            Projectile.extraUpdates = 1; // smoother
+        }
+        
+        public override bool PreDraw(ref Color lightColor) {
+            // Only draw the trail if the projectile is moving
+            if (Projectile.velocity.LengthSquared() > 0.1f) { 
+                Texture2D texture = Terraria.GameContent.TextureAssets.Projectile[Projectile.type].Value;
+                Vector2 origin = new Vector2(texture.Width / 2, texture.Height / 2);
+
+                for (int k = 0; k < Projectile.oldPos.Length; k++) {
+                    Vector2 drawPos = Projectile.oldPos[k] + Projectile.Size / 2f - Main.screenPosition;
+                    Color color = Projectile.GetAlpha(lightColor) * ((Projectile.oldPos.Length - k) / (float)Projectile.oldPos.Length);
+                    Main.spriteBatch.Draw(texture, drawPos, null, color, Projectile.rotation, origin, Projectile.scale, SpriteEffects.None, 0f);
+                }
+            }
+
+            return false; // still draw the normal projectile
+        }
+
+		public override void AI()
+        {
+            Projectile.rotation = Projectile.velocity.ToRotation() + MathHelper.PiOver2;
+        }
+	}
+
+	public class NebulaTomeBlast : ModProjectile
+    {
+        public override string Texture => "Terraria/Images/Projectile_573" ;
+        public override void SetStaticDefaults()
+        {
+            ProjectileID.Sets.IsARocketThatDealsDoubleDamageToPrimaryEnemy[Type] = true; // Deals double damage on direct hits.
+            ProjectileID.Sets.PlayerHurtDamageIgnoresDifficultyScaling[Type] = true; // Damage dealt to players does not scale with difficulty in vanilla.
+
+            // This set handles some things for us already:
+            // Sets the timeLeft to 3 and the projectile direction when colliding with an NPC or player in PVP (so the explosive can detonate).
+            // Explosives also bounce off the top of Shimmer, detonate with no blast damage when touching the bottom or sides of Shimmer, and damage other players in For the Worthy worlds.
+            ProjectileID.Sets.Explosive[Type] = true;
+
+            // This set makes it so the rocket doesn't deal damage to players. Only used for vanilla rockets.
+            // Simply remove the Projectile.HurtPlayer() part to stop the projectile from damaging its user.
+            ProjectileID.Sets.RocketsSkipDamageForPlayers[Type] = true;
+        }
+        public override void SetDefaults()
+        {
+            Projectile.width = 14;
+            Projectile.height = 14;
+            Projectile.friendly = true;
+            Projectile.penetrate = -1; // Infinite penetration so that the blast can hit all enemies within its radius.
+            Projectile.DamageType = DamageClass.Magic;
+            Projectile.timeLeft = 1;
+            Projectile.tileCollide = false;
+
+            // Rockets use explosive AI, ProjAIStyleID.Explosive (16). You could use that instead here with the correct AIType.
+            // But, using our own AI allows us to customize things like the dusts that the rocket creates.
+            // Projectile.aiStyle = ProjAIStyleID.Explosive;
+            // AIType = ProjectileID.RocketI;
+        }
+
+        public override void AI()
+        {
+            // If timeLeft is <= 3, then explode the rocket.
+            if (Projectile.owner == Main.myPlayer)
+            {
+                Projectile.PrepareBombToBlow();
+            }
+        }
+
+        public override void PrepareBombToBlow()
+        {
+            Projectile.tileCollide = false; // This is important or the explosion will be in the wrong place if the rocket explodes on slopes.
+            Projectile.alpha = 255; // Make the rocket invisible.
+
+            // Resize the hitbox of the projectile for the blast "radius".
+            // Rocket I: 128, Rocket III: 200, Mini Nuke Rocket: 250
+            // Measurements are in pixels, so 128 / 16 = 8 tiles.
+            Projectile.Resize(160, 160);
+            // Set the knockback of the blast.
+            // Rocket I: 8f, Rocket III: 10f, Mini Nuke Rocket: 12f
+            Projectile.knockBack = 8f;
+        }
+
+        public override void OnKill(int timeLeft)
+        {
+            // Vanilla code takes care ensuring that in For the Worthy or Get Fixed Boi worlds the blast can damage other players because
+            // this projectile is ProjectileID.Sets.Explosive[Type] = true;. It also takes care of hurting the owner. The Projectile.PrepareBombToBlow
+            // and Projectile.HurtPlayer methods can be used directly if needed for a projectile not using ProjectileID.Sets.Explosive
+
+            // Play an exploding sound.
+            SoundEngine.PlaySound(SoundID.Item117, Projectile.position);
+
+            // Resize the projectile again so the explosion dust and gore spawn from the middle.
+            // Rocket I: 22, Rocket III: 80, Mini Nuke Rocket: 50
+            Projectile.Resize(22, 22);
+
+            // Spawn a bunch of smoke dusts.
+            for (int i = 0; i < 30; i++)
+            {
+                Dust smokeDust = Dust.NewDustDirect(Projectile.position, Projectile.width, Projectile.height, DustID.Gastropod, 0f, 0f, 100, default, 1.5f);
+                smokeDust.velocity *= 1.4f;
+            }
+
+            // Spawn a bunch of fire dusts.
+            for (int j = 0; j < 20; j++)
+            {
+                Dust fireDust = Dust.NewDustDirect(Projectile.position, Projectile.width, Projectile.height, DustID.UndergroundHallowedEnemies, 0f, 0f, 100, default, 3.5f);
+                fireDust.noGravity = true;
+                fireDust.velocity *= 7f;
+                fireDust = Dust.NewDustDirect(Projectile.position, Projectile.width, Projectile.height, DustID.PinkFairy, 0f, 0f, 100, default, 1.5f);
+                fireDust.velocity *= 3f;
+            }
+        }
+    }
+}
